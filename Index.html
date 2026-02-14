@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>GPS Driver PRO - Segurança Máxima</title>
+    
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <link rel="stylesheet" href="https://unpkg.com/leaflet-routing-machine@3.2.12/dist/leaflet-routing-machine.css" />
+    <link rel="stylesheet" href="https://unpkg.com/leaflet-control-geocoder/dist/Control.Geocoder.css" />
+
+    <style>
+        body { margin: 0; padding: 0; font-family: 'Segoe UI', sans-serif; background-color: #111; overflow: hidden; }
+        #map { width: 100vw; height: 100vh; }
+        
+        #painel-busca {
+            position: absolute; top: 15px; left: 50%; transform: translateX(-50%);
+            width: 90%; max-width: 400px; z-index: 1000;
+            background: rgba(20, 20, 20, 0.95); padding: 15px; border-radius: 12px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.8); border: 1px solid #333;
+            display: flex; flex-direction: column; gap: 10px;
+        }
+
+        h3 { margin: 0; color: #fff; font-size: 16px; text-align: center; text-transform: uppercase; letter-spacing: 1px; }
+
+        #input-destino {
+            width: 100%; padding: 12px; border: 1px solid #444; border-radius: 8px;
+            font-size: 16px; box-sizing: border-box; outline: none; background: #222; color: #fff;
+        }
+
+        #btn-iniciar {
+            background: #00ffaa; color: #000; border: none; padding: 12px;
+            font-size: 16px; font-weight: bold; border-radius: 8px; cursor: pointer;
+            text-transform: uppercase; box-shadow: 0 4px 10px rgba(0, 255, 170, 0.3);
+        }
+        #btn-iniciar:active { transform: scale(0.98); }
+
+        .leaflet-routing-container { display: none; background: rgba(20,20,20,0.95) !important; color: #fff !important; border-radius: 12px !important; border: 1px solid #444;}
+        .leaflet-routing-alt h2, .leaflet-routing-alt h3 { color: #00ffaa !important; }
+        .modo-navegacao .leaflet-routing-container { display: block; max-height: 40vh; overflow-y: auto; position: absolute; top: 10px; right: 10px; z-index: 1000;}
+        .modo-navegacao #painel-busca { display: none; } 
+
+        #btn-parar {
+            position: absolute; bottom: 30px; left: 50%; transform: translateX(-50%);
+            background: #ff3b30; color: white; border: none; padding: 15px 30px;
+            font-size: 18px; font-weight: bold; border-radius: 30px; cursor: pointer;
+            box-shadow: 0 4px 10px rgba(255, 59, 48, 0.5); z-index: 1000; display: none;
+        }
+        
+        #alerta-perigo {
+            position: absolute; top: 0; left: 0; width: 100vw; height: 100vh;
+            background: rgba(200, 0, 0, 0.95); z-index: 9999; display: none;
+            flex-direction: column; justify-content: center; align-items: center; text-align: center;
+        }
+        #alerta-perigo h1 { color: white; font-size: 3rem; margin: 0; text-shadow: 2px 2px 0 #000; animation: piscar 1s infinite; }
+        #alerta-perigo p { color: white; font-size: 1.2rem; font-weight: bold; background: #000; padding: 15px; border-radius: 8px; margin: 20px 10px; border: 1px solid #ff3b30;}
+        .btn-alerta { padding: 15px 30px; font-size: 1.2rem; font-weight: bold; border: none; border-radius: 8px; cursor: pointer; margin: 10px; width: 80%; max-width: 300px; text-transform: uppercase;}
+        .btn-ignorar { background: #333; color: #aaa; border: 1px solid #555;}
+        .btn-cancelar { background: #fff; color: #d00; box-shadow: 0 0 20px rgba(255,255,255,0.5); }
+
+        @keyframes piscar { 0% { opacity: 1; } 50% { opacity: 0.5; } 100% { opacity: 1; } }
+        .car-icon { background: none; border: none; }
+    </style>
+
+    <script src="https://cdn.jsdelivr.net/npm/@turf/turf@6/turf.min.js"></script>
+</head>
+<body>
+
+    <div id="alerta-perigo">
+        <h1>⚠️ ALERTA VERMELHO</h1>
+        <p id="texto-perigo">ROTA BLOQUEADA.<br>O caminho cruza a seguinte área de risco:<br><span id="nome-favela" style="color:#ffcc00; font-size: 1.5rem; display:block; margin-top:10px;"></span></p>
+        <button class="btn-alerta btn-cancelar" onclick="cancelarRotaPerigosa()">Abortar Rota</button>
+        <button class="btn-alerta btn-ignorar" onclick="ignorarPerigo()">Eu sei o que estou fazendo (Seguir)</button>
+    </div>
+
+    <div id="painel-busca">
+        <h3>Driver PRO - Mapa Seguro</h3>
+        <input type="text" id="input-destino" placeholder="Destino do passageiro...">
+        <button id="btn-iniciar" onclick="buscarDestinoEIniciar()">🗺️ Calcular Rota Segura</button>
+    </div>
+
+    <button id="btn-parar" onclick="pararNavegacao()">❌ Encerrar Corrida</button>
+
+    <div id="map"></div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://unpkg.com/leaflet-routing-machine@3.2.12/dist/leaflet-routing-machine.js"></script>
+    <script src="https://unpkg.com/leaflet-control-geocoder/dist/Control.Geocoder.js"></script>
+
+    <script>
+        let map, controlRota, meuCarroMarker, minhaPosicaoAtual = null;
+        
+        // ==========================================
+        // O BANCO DE DADOS DE SEGURANÇA (EIXO COSTA VERDE -> RJ)
+        // Raio calculado em metros para fechar a região inteira.
+        // ==========================================
+        const AREAS_DE_RISCO = [
+            // --- COSTA VERDE E ITAGUAÍ ---
+            { nome: "Comunidade da Reta (Mangaratiba)", lat: -22.9550, lng: -44.0250, raio: 800 },
+            { nome: "Cachoeira II / Conceição (Mangaratiba)", lat: -22.9580, lng: -44.0450, raio: 600 },
+            { nome: "Camorim Grande (Angra)", lat: -23.0030, lng: -44.2670, raio: 800 },
+            { nome: "Belém / Japuíba (Angra)", lat: -22.9810, lng: -44.2880, raio: 1200 },
+            { nome: "Frade (Angra)", lat: -22.9710, lng: -44.4300, raio: 1000 },
+            { nome: "Parque Mambucaba / Perequê (Angra)", lat: -23.0200, lng: -44.5200, raio: 1500 },
+            { nome: "Chaperó / Engenho (Itaguaí)", lat: -22.8750, lng: -43.7800, raio: 1500 },
+            { nome: "Sem Terra / Estrela do Céu (Itaguaí)", lat: -22.8550, lng: -43.7650, raio: 1200 },
+
+            // --- ZONA OESTE EXTREMA (O perigo da BR-101 / Av. Brasil) ---
+            { nome: "Reta do João XXIII / Santa Cruz", lat: -22.9150, lng: -43.6800, raio: 1500 },
+            { nome: "Antares (Santa Cruz)", lat: -22.8850, lng: -43.6330, raio: 1200 },
+            { nome: "Rola (Santa Cruz)", lat: -22.8990, lng: -43.6400, raio: 1500 },
+            { nome: "Urucânia / Paciência", lat: -22.8900, lng: -43.6000, raio: 1200 },
+            { nome: "Três Pontes (Paciência)", lat: -22.8800, lng: -43.5850, raio: 1000 },
+            { nome: "Carobinha (Campo Grande)", lat: -22.8550, lng: -43.5400, raio: 1500 },
+
+            // --- BANGU / SENADOR CAMARÁ / REALENGO ---
+            { nome: "Vila Kennedy (Bangu)", lat: -22.8550, lng: -43.4920, raio: 1800 },
+            { nome: "Vila Aliança (Bangu)", lat: -22.8650, lng: -43.4800, raio: 1500 },
+            { nome: "Coreia / Rebu (Senador Camará)", lat: -22.8680, lng: -43.5100, raio: 1500 },
+            { nome: "Sapo / Viegas (Camará)", lat: -22.8750, lng: -43.5300, raio: 1000 },
+            { nome: "Vintém (Padre Miguel)", lat: -22.8760, lng: -43.4350, raio: 1200 },
+
+            // --- JACAREPAGUÁ ---
+            { nome: "Cidade de Deus", lat: -22.9460, lng: -43.3630, raio: 1500 },
+            { nome: "Rio das Pedras", lat: -22.9700, lng: -43.3300, raio: 1500 },
+            { nome: "Gardênia Azul", lat: -22.9550, lng: -43.3500, raio: 1000 },
+            { nome: "Covanca / Praça Seca", lat: -22.8950, lng: -43.3550, raio: 1500 },
+
+            // --- AV BRASIL / ZONA NORTE / COMPLEXOS ---
+            { nome: "Complexo da Maré", lat: -22.8631, lng: -43.2442, raio: 2500 },
+            { nome: "Complexo do Alemão / Penha", lat: -22.8580, lng: -43.2750, raio: 2500 },
+            { nome: "Complexo do Chapadão", lat: -22.8274, lng: -43.3748, raio: 2200 },
+            { nome: "Complexo da Pedreira", lat: -22.8150, lng: -43.3600, raio: 2000 },
+            { nome: "Acari / Amarelinho", lat: -22.8180, lng: -43.3400, raio: 1800 },
+            { nome: "Jacarezinho", lat: -22.8850, lng: -43.2550, raio: 1200 },
+            { nome: "Manguinhos", lat: -22.8750, lng: -43.2500, raio: 1000 },
+            { nome: "Parada de Lucas / Vigário Geral", lat: -22.8100, lng: -43.3050, raio: 1500 },
+            { nome: "Serrinha / Juramento (Madureira)", lat: -22.8600, lng: -43.3200, raio: 1800 }
+        ];
+
+        const iconeCarro = L.divIcon({
+            className: 'car-icon',
+            html: `<div style="width: 22px; height: 22px; background: #00ffaa; border: 3px solid #000; border-radius: 50%; box-shadow: 0 0 15px rgba(0,255,170,0.8);"></div>`,
+            iconSize: [28, 28], iconAnchor: [14, 14]
+        });
+
+        const iconeDestino = L.icon({
+            iconUrl: 'https://cdn.rawgit.com/pointhi/leaflet-color-markers/master/img/marker-icon-2x-red.png',
+            shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/0.7.7/images/marker-shadow.png',
+            iconSize: [25, 41], iconAnchor: [12, 41]
+        });
+
+        function initMap() {
+            map = L.map('map', { zoomControl: false }).setView([-22.96, -44.03], 10);
+
+            // Mapa Escuro com Trânsito Real (Excelente pra rodar de noite sem ofuscar a vista)
+            L.tileLayer('https://mt{s}.google.com/vt/lyrs=m,traffic&x={x}&y={y}&z={z}&style=47,37|smartmaps', {
+                maxZoom: 20, subdomains: ['0', '1', '2', '3']
+            }).addTo(map);
+
+            // Desenha as bolhas de perigo (Apenas visual para o motorista ter noção do mapa)
+            AREAS_DE_RISCO.forEach(area => {
+                L.circle([area.lat, area.lng], {
+                    color: '#ff3b30', fillColor: '#ff3b30', fillOpacity: 0.1, radius: area.raio, weight: 1
+                }).addTo(map).bindPopup("🚨 BLOQUEIO: " + area.nome);
+            });
+
+            iniciarGPS();
+        }
+
+        function iniciarGPS() {
+            if ("geolocation" in navigator) {
+                navigator.geolocation.watchPosition(
+                    (position) => {
+                        minhaPosicaoAtual = L.latLng(position.coords.latitude, position.coords.longitude);
+                        if (!meuCarroMarker) {
+                            meuCarroMarker = L.marker(minhaPosicaoAtual, {icon: iconeCarro, zIndexOffset: 1000}).addTo(map);
+                            map.setView(minhaPosicaoAtual, 14); 
+                        } else {
+                            meuCarroMarker.setLatLng(minhaPosicaoAtual);
+                        }
+                    },
+                    (error) => { alert("Ligue o GPS do celular e permita o navegador acessar a localização!"); },
+                    { enableHighAccuracy: true, maximumAge: 0, timeout: 5000 }
+                );
+            }
+        }
+
+        function buscarDestinoEIniciar() {
+            const endereco = document.getElementById('input-destino').value;
+            if (!endereco || !minhaPosicaoAtual) { return; }
+
+            document.getElementById('btn-iniciar').innerText = "⏳ Varrimento de Segurança...";
+
+            const geocoder = L.Control.Geocoder.nominatim();
+            geocoder.geocode(endereco + ", Rio de Janeiro", function(results) { // Força a busca no estado do RJ
+                if (results.length > 0) {
+                    tracarRota(results[0].center);
+                } else {
+                    document.getElementById('btn-iniciar').innerText = "🗺️ Calcular Rota Segura";
+                    alert("Destino não encontrado. Tente colocar a rua e o bairro.");
+                }
+            });
+        }
+
+        function tracarRota(destino) {
+            if (controlRota) { map.removeControl(controlRota); }
+
+            controlRota = L.Routing.control({
+                waypoints: [ minhaPosicaoAtual, destino ],
+                routeWhileDragging: false,
+                language: 'pt',
+                createMarker: function(i, wp, nWps) {
+                    if (i === nWps - 1) return L.marker(wp.latLng, {icon: iconeDestino});
+                    return null;
+                },
+                lineOptions: { styles: [{color: '#00ffaa', opacity: 0.8, weight: 6}] },
+                show: true
+            }).addTo(map);
+
+            // ANALISADOR ESPACIAL DE PERIGO (O Cérebro)
+            controlRota.on('routesfound', function(e) {
+                let rotaCoordinates = e.routes[0].coordinates.map(c => [c.lng, c.lat]);
+                let linhaDaRota = turf.lineString(rotaCoordinates);
+                let perigosDetectados = [];
+
+                AREAS_DE_RISCO.forEach(area => {
+                    let centro = turf.point([area.lng, area.lat]);
+                    let circulo = turf.circle(centro, area.raio / 1000, {steps: 32, units: 'kilometers'}); 
+                    
+                    if(turf.booleanIntersects(linhaDaRota, circulo)) {
+                        perigosDetectados.push(area.nome);
+                    }
+                });
+
+                if(perigosDetectados.length > 0) {
+                    // TELA VERMELHA NA CARA
+                    document.getElementById('nome-favela').innerText = perigosDetectados.join("\n+ ");
+                    document.getElementById('alerta-perigo').style.display = 'flex';
+                }
+
+                document.body.classList.add('modo-navegacao');
+                document.getElementById('btn-parar').style.display = 'block';
+                map.setView(minhaPosicaoAtual, 17); // Zoom pro carro andar
+            });
+        }
+
+        function cancelarRotaPerigosa() {
+            document.getElementById('alerta-perigo').style.display = 'none';
+            pararNavegacao();
+        }
+
+        function ignorarPerigo() {
+            document.getElementById('alerta-perigo').style.display = 'none';
+        }
+
+        function pararNavegacao() {
+            if (controlRota) { map.removeControl(controlRota); }
+            document.body.classList.remove('modo-navegacao');
+            document.getElementById('btn-parar').style.display = 'none';
+            document.getElementById('input-destino').value = '';
+            document.getElementById('btn-iniciar').innerText = "🗺️ Calcular Rota Segura";
+            map.setView(minhaPosicaoAtual, 15);
+        }
+
+        window.onload = initMap;
+    </script>
+</body>
+</html>
